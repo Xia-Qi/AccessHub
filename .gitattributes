@@ -1,2 +1,35 @@
-# Auto detect text files and perform LF normalization
-* text=auto
+# 默认按文本处理，仓库内统一使用 LF；检出时不随平台转换
+* text=auto eol=lf
+
+# C# 与 MSBuild
+*.cs        text diff=csharp
+*.csproj    text
+*.props     text
+*.targets   text
+
+# Visual Studio 解决方案文件保持 CRLF，避免旧版 VS 打开异常
+*.sln       text eol=crlf
+
+# 文档与配置
+*.md        text
+*.json      text
+*.yml       text
+*.yaml      text
+
+# Windows 脚本必须 CRLF，否则 cmd 解析出错
+*.cmd       text eol=crlf
+*.bat       text eol=crlf
+*.ps1       text eol=crlf
+
+# 二进制文件不做换行转换
+*.png       binary
+*.jpg       binary
+*.jpeg      binary
+*.gif       binary
+*.ico       binary
+*.pdf       binary
+*.zip       binary
+*.dll       binary
+*.exe       binary
+*.pdb       binary
+*.mp4       binary

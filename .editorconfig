@@ -1,0 +1,23 @@
+# AccessHub 统一编码与排版规则
+# 编辑器与 dotnet format / Roslyn 分析器都会读取本文件
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+indent_style = space
+indent_size = 4
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+# 配置与数据文件
+[*.{json,jsonc,yml,yaml,xml,props,targets,csproj}]
+indent_size = 2
+
+# Markdown 行尾空格代表强制换行，不能裁剪
+[*.md]
+trim_trailing_whitespace = false
+
+# 前端与脚本
+[*.{html,css,js,ts,jsx,tsx}]
+indent_size = 2
