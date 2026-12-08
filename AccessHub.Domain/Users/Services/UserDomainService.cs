@@ -30,10 +30,9 @@ namespace AccessHub.Domain.Users.Services
 
             if (!_passwordHasher.VerifyPassword(password, user.PasswordHash))
             {
-                // 失败计数 +1,达阈值锁定
-                user.RecordFailedAccessAttempt();
-                _userRepository.UpdateAsync(user);
-                await _unitOfWork.SaveChangesAsync();
+                // 失败计数走数据库侧原子自增：并发爆破时"读-改-写"会丢失更新，
+                // 使失败次数永远达不到阈值、账户锁定形同失效。
+                await _userRepository.RecordFailedAccessAttemptAsync(user.Id);
                 return null;
             }
 
@@ -43,7 +42,6 @@ namespace AccessHub.Domain.Users.Services
             {
                 user.UpdatePassword(_passwordHasher.HashPassword(password));
             }
-            _userRepository.UpdateAsync(user);
             await _unitOfWork.SaveChangesAsync();
 
             return user;

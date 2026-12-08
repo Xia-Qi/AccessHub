@@ -56,10 +56,9 @@ namespace AccessHub.API.Pages.Account
             // 密码校验
             if (!_passwordHasher.VerifyPassword(Input.Password, user.PasswordHash))
             {
-                // 失败计数 +1,达阈值锁定;持久化以确保跨请求累计。
-                user.RecordFailedAccessAttempt();
-                _users.UpdateAsync(user);
-                await _unitOfWork.SaveChangesAsync();
+                // 失败计数走数据库侧原子自增：并发爆破时"读-改-写"会丢失更新，
+                // 使失败次数永远达不到阈值、账户锁定形同失效。
+                await _users.RecordFailedAccessAttemptAsync(user.Id);
 
                 ModelState.AddModelError(string.Empty, "用户名或密码错误");
                 return Page();
@@ -77,7 +76,6 @@ namespace AccessHub.API.Pages.Account
             {
                 user.UpdatePassword(_passwordHasher.HashPassword(Input.Password));
             }
-            _users.UpdateAsync(user);
             await _unitOfWork.SaveChangesAsync();
 
             var claims = new List<Claim>

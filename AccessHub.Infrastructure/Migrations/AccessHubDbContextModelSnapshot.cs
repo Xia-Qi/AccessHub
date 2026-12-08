@@ -58,11 +58,18 @@ namespace AccessHub.Infrastructure.Migrations
                         .HasColumnType("varchar(50)");
 
                     b.Property<int>("Version")
+                        .IsConcurrencyToken()
                         .ValueGeneratedOnAdd()
                         .HasColumnType("int")
                         .HasDefaultValue(1);
 
                     b.HasKey("Id");
+
+                    b.HasIndex("Code")
+                        .IsUnique();
+
+                    b.HasIndex("Name")
+                        .IsUnique();
 
                     b.ToTable("Permissions");
                 });
@@ -98,11 +105,18 @@ namespace AccessHub.Infrastructure.Migrations
                         .HasColumnType("varchar(50)");
 
                     b.Property<int>("Version")
+                        .IsConcurrencyToken()
                         .ValueGeneratedOnAdd()
                         .HasColumnType("int")
                         .HasDefaultValue(1);
 
                     b.HasKey("Id");
+
+                    b.HasIndex("Code")
+                        .IsUnique();
+
+                    b.HasIndex("Name")
+                        .IsUnique();
 
                     b.ToTable("Roles");
                 });
@@ -191,11 +205,18 @@ namespace AccessHub.Infrastructure.Migrations
                         .HasColumnType("longtext");
 
                     b.Property<int>("Version")
+                        .IsConcurrencyToken()
                         .ValueGeneratedOnAdd()
                         .HasColumnType("int")
                         .HasDefaultValue(1);
 
                     b.HasKey("Id");
+
+                    b.HasIndex("Email", "IsDeleted")
+                        .IsUnique();
+
+                    b.HasIndex("Name", "IsDeleted")
+                        .IsUnique();
 
                     b.ToTable("Users");
                 });

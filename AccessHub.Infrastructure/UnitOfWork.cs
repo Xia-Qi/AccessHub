@@ -1,5 +1,7 @@
+using AccessHub.Domain;
 using AccessHub.Infrastructure.Database;
 using Domain.Base;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 
 namespace AccessHub.Infrastructure
@@ -74,12 +76,41 @@ namespace AccessHub.Infrastructure
             var domainEvents = CollectDomainEvents();
 
             // 2) 先持久化：保证事件处理器查询时能读到刚刚变更的数据
-            var result = await _context.SaveChangesAsync();
+            int result;
+            try
+            {
+                result = await _context.SaveChangesAsync();
+            }
+            catch (DbUpdateException ex) when (IsDuplicateKey(ex))
+            {
+                // 唯一索引兜底：并发下"先查后插"无法避免重复，由数据库约束拦截后转成业务异常
+                throw new DomainException("数据已存在，违反唯一性约束");
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                throw new DomainException("数据已被其他请求修改，请刷新后重试");
+            }
 
             // 3) 落库后再发布：处理器可安全查询聚合的最新状态
             await PublishDomainEventsAsync(domainEvents);
 
             return result;
+        }
+
+        /// <summary>
+        /// 判断是否为 MySQL 唯一键冲突（错误码 1062）。
+        /// </summary>
+        private static bool IsDuplicateKey(DbUpdateException exception)
+        {
+            for (Exception? inner = exception.InnerException; inner != null; inner = inner.InnerException)
+            {
+                if (inner is MySqlConnector.MySqlException { Number: 1062 })
+                {
+                    return true;
+                }
+            }
+
+            return false;
         }
 
         /// <summary>

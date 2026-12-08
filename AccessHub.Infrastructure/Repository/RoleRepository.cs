@@ -83,7 +83,11 @@ namespace AccessHub.Infrastructure.Repository
 
         public async Task UpdateAsync(Role aggregate)
         {
-            _dbContext.Roles.Update(aggregate);
+            // 已跟踪的实体依赖变更追踪即可，避免全列覆盖导致丢失更新
+            if (_dbContext.Entry(aggregate).State == EntityState.Detached)
+            {
+                _dbContext.Roles.Update(aggregate);
+            }
             await Task.CompletedTask;
         }
 
@@ -120,8 +124,9 @@ namespace AccessHub.Infrastructure.Repository
                 .Where(p => permissionIds.Contains(p.Id))
                 .ToListAsync();
 
-            // 关联集合的变更收口在聚合内部，仓储不再直接操作 RolePermissions
-            role.ReplacePermissions(permissions);
+            // 关联集合的变更收口在聚合内部，仓储不再直接操作 RolePermissions。
+            // 用差量同步而非清空重建，避免新旧实例主键相同导致 EF 变更追踪冲突。
+            role.SyncPermissions(permissions);
         }
     }
 }

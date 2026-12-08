@@ -19,10 +19,13 @@ namespace AccessHub.Infrastructure.Database
         /// <param name="entityTypeBuilder"></param>
         public static void AggregateRootPropertyBuild(this EntityTypeBuilder entityTypeBuilder)
         {
-            // 配置 Version 属性为必需且有默认值
+            // 配置 Version 属性为必需且有默认值，并作为乐观并发令牌：
+            // 值变化后会被加入 UPDATE ... WHERE Version = @original 条件，
+            // 并发修改时抛出 DbUpdateConcurrencyException，避免丢失更新。
             entityTypeBuilder.Property(nameof(IAggregateRoot.Version))
                 .IsRequired()
-                .HasDefaultValue(1);
+                .HasDefaultValue(1)
+                .IsConcurrencyToken();
         }
 
         /// <summary>

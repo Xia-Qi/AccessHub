@@ -13,6 +13,13 @@ namespace AccessHub.Domain.Users
         Task AssignRolesToUserAsync(UserId userId, IEnumerable<RoleId> roleIds);
 
         /// <summary>
+        /// 原子记录一次登录失败（数据库侧 AccessFailedCount = AccessFailedCount + 1），
+        /// 达到阈值时同时写入 LockoutEnd。
+        /// 必须用原子更新而非"读-内存自增-整体覆盖"，否则并发爆破会因丢失更新导致锁定阈值永远达不到。
+        /// </summary>
+        Task RecordFailedAccessAttemptAsync(UserId userId, CancellationToken cancellationToken = default);
+
+        /// <summary>
         /// 聚合用户全部权限码(经 user→role→permission 链路,去重)。供 token 签发投放 permission claim。
         /// </summary>
         Task<IReadOnlyCollection<string>> GetPermissionsAsync(UserId userId);

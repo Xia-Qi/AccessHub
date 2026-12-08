@@ -107,8 +107,38 @@ namespace AccessHub.Infrastructure.Repository
         /// <returns>The <see cref="Task"/></returns>
         public Task UpdateAsync(User aggregate)
         {
-            _dbContext.Users.Update(aggregate);
+            // 实体若已被当前 DbContext 跟踪，直接依赖变更追踪即可（EF 只更新真正改动的列）。
+            // 不能无条件调用 _dbContext.Users.Update(aggregate)：它会把所有列标记为 Modified，
+            // 写入本请求未修改的旧值，造成并发场景下的丢失更新。
+            if (_dbContext.Entry(aggregate).State == EntityState.Detached)
+            {
+                _dbContext.Users.Update(aggregate);
+            }
             return Task.CompletedTask;
+        }
+
+        /// <summary>
+        /// 原子记录一次登录失败：在数据库侧执行 AccessFailedCount = AccessFailedCount + 1，
+        /// 避免"读取 → 内存自增 → 整体覆盖"的丢失更新（并发爆破可借此绕过锁定阈值）。
+        /// 达到阈值时再由一条条件 UPDATE 写入 LockoutEnd（幂等，可重复执行）。
+        /// 注意：ExecuteUpdate 绕过变更追踪，调用方不应再对该实体调用 SaveChanges。
+        /// </summary>
+        public async Task RecordFailedAccessAttemptAsync(UserId userId, CancellationToken cancellationToken = default)
+        {
+            await _dbContext.Users
+                .Where(u => u.Id == userId)
+                .ExecuteUpdateAsync(
+                    setters => setters.SetProperty(
+                        u => u.AccessFailedCount,
+                        u => u.AccessFailedCount + 1),
+                    cancellationToken);
+
+            var lockoutEnd = DateTime.UtcNow.Add(User.LockoutDuration);
+            await _dbContext.Users
+                .Where(u => u.Id == userId && u.AccessFailedCount >= User.MaxFailedAccessAttempts)
+                .ExecuteUpdateAsync(
+                    setters => setters.SetProperty(u => u.LockoutEnd, lockoutEnd),
+                    cancellationToken);
         }
 
         /// <summary>
@@ -171,7 +201,7 @@ namespace AccessHub.Infrastructure.Repository
 
         public async Task AssignRolesToUserAsync(UserId userId, IEnumerable<RoleId> roleIds)
         {
-            // 获取用户（需 Include 以加载并清空现有角色关联）
+            // 获取用户（Include 现有角色关联，供聚合做差量比对）
             var user = await _dbContext.Users
                 .Include(u => u.UserRoles)
                 .FirstOrDefaultAsync(u => u.Id == userId);
@@ -186,8 +216,9 @@ namespace AccessHub.Infrastructure.Repository
                 .Where(r => roleIds.Contains(r.Id))
                 .ToListAsync();
 
-            // 关联集合的变更收口在聚合内部，仓储不再直接操作 UserRoles
-            user.ReplaceRoles(roles);
+            // 关联集合的变更收口在聚合内部，仓储不再直接操作 UserRoles。
+            // 用差量同步而非清空重建，避免新旧实例主键相同导致 EF 变更追踪冲突。
+            user.SyncRoles(roles);
         }
 
         /// <summary>

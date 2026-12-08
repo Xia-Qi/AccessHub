@@ -59,7 +59,11 @@ namespace AccessHub.Infrastructure.Repository
 
         public async Task UpdateAsync(Permission aggregate)
         {
-            _dbContext.Permissions.Update(aggregate);
+            // 已跟踪的实体依赖变更追踪即可，避免全列覆盖导致丢失更新
+            if (_dbContext.Entry(aggregate).State == EntityState.Detached)
+            {
+                _dbContext.Permissions.Update(aggregate);
+            }
             await Task.CompletedTask;
         }
 

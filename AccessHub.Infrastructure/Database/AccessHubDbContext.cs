@@ -32,15 +32,50 @@ namespace AccessHub.Infrastructure.Database
         public DbSet<OpenIddictEntityFrameworkCoreToken> OpenIdTokens => Set<OpenIddictEntityFrameworkCoreToken>();
         public override int SaveChanges()
         {
+            ApplySoftDelete();
+            ApplyConcurrencyTokens();
+            return base.SaveChanges();
+        }
+
+        /// <summary>
+        /// 异步重写必须与同步版本保持一致，否则走 async 路径的调用会完全绕过软删除拦截与并发令牌递增。
+        /// </summary>
+        public override Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
+        {
+            ApplySoftDelete();
+            ApplyConcurrencyTokens();
+            return base.SaveChangesAsync(cancellationToken);
+        }
+
+        /// <summary>
+        /// 把物理删除转换为软删除（仅对实现 ISoftDelete 的实体生效）。
+        /// </summary>
+        private void ApplySoftDelete()
+        {
             var entries = ChangeTracker.Entries()
-        .Where(e => e.State == EntityState.Deleted && e.Entity is ISoftDelete);
+                .Where(e => e.State == EntityState.Deleted && e.Entity is ISoftDelete);
 
             foreach (var entry in entries)
             {
                 entry.State = EntityState.Modified;
                 ((ISoftDelete)entry.Entity).IsDeleted = true;
             }
-            return base.SaveChanges();
+        }
+
+        /// <summary>
+        /// 为本次被修改的聚合根递增乐观并发版本号。
+        /// 只处理 State == Modified 的实体；集合类变更不触碰聚合自身的列，
+        /// 因此由聚合方法内部显式调用 IncrementVersion() 覆盖。
+        /// </summary>
+        private void ApplyConcurrencyTokens()
+        {
+            foreach (var entry in ChangeTracker.Entries<IAggregateRoot>())
+            {
+                if (entry.State == EntityState.Modified)
+                {
+                    entry.Entity.IncrementVersion();
+                }
+            }
         }
         protected override void OnModelCreating(ModelBuilder modelBuilder)
         {

@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Data;
+using System.Data.Common;
 using System.Linq;
 using AccessHub.Domain.Users.Model;
 using AccessHub.Domain.Users.Services;
@@ -121,8 +123,65 @@ namespace AccessHub.Infrastructure.Database
 
         public static void InitializeDatabase(AccessHubDbContext context)
         {
-            context.Database.Migrate();
-            DbInitializer.Seed(context);
+            // 多实例/多副本同时启动时，"迁移 + 种子"必须串行化：
+            // 并发 Migrate 会争抢 __EFMigrationsHistory，并发 Seed 会插入重复数据。
+            // 用 MySQL 命名锁（连接断开时自动释放）保证同一时刻只有一个实例在执行。
+            const string lockName = "accesshub:db-init";
+            const int lockTimeoutSeconds = 60;
+
+            var connection = context.Database.GetDbConnection();
+            var openedHere = connection.State != ConnectionState.Open;
+            if (openedHere)
+            {
+                connection.Open();
+            }
+
+            try
+            {
+                if (!TryAcquireLock(connection, lockName, lockTimeoutSeconds))
+                {
+                    throw new InvalidOperationException($"获取数据库初始化锁超时：{lockName}");
+                }
+
+                context.Database.Migrate();
+                Seed(context);
+            }
+            finally
+            {
+                ReleaseLock(connection, lockName);
+
+                if (openedHere)
+                {
+                    connection.Close();
+                }
+            }
+        }
+
+        private static bool TryAcquireLock(DbConnection connection, string lockName, int timeoutSeconds)
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT GET_LOCK(@lockName, @timeoutSeconds)";
+            AddParameter(command, "@lockName", lockName);
+            AddParameter(command, "@timeoutSeconds", timeoutSeconds);
+
+            return Convert.ToInt32(command.ExecuteScalar()) == 1;
+        }
+
+        private static void ReleaseLock(DbConnection connection, string lockName)
+        {
+            using var command = connection.CreateCommand();
+            command.CommandText = "SELECT RELEASE_LOCK(@lockName)";
+            AddParameter(command, "@lockName", lockName);
+
+            command.ExecuteScalar();
+        }
+
+        private static void AddParameter(DbCommand command, string name, object value)
+        {
+            var parameter = command.CreateParameter();
+            parameter.ParameterName = name;
+            parameter.Value = value;
+            command.Parameters.Add(parameter);
         }
     }
 }
