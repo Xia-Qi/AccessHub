@@ -32,6 +32,7 @@ namespace AccessHub.Application.Commands.Permissions
             if (permission == null)
                 throw new DomainException($"权限 {request.PermissionId} 不存在");
 
+            // 权限是硬删除（Permission 未实现 ISoftDelete），与用户的软删除策略不同
             await _permissionRepository.DeleteAsync(permission);
             await _unitOfWork.CommitTransactionAsync();
         }

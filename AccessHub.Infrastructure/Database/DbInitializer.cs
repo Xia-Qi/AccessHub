@@ -85,41 +85,68 @@ namespace AccessHub.Infrastructure.Database
         }
 
         /// <summary>
-        /// 确保种子用户存在且密码为规范哈希格式。
-        /// 新库 → 新建(密码已哈希);旧库脏数据(明文当哈希)→ 自愈重哈希。
+        /// 确保种子用户存在，并仅在存储值完全不像哈希时自愈（如历史明文被当哈希存）。
+        /// 旧格式/低迭代次数的“合法哈希”不在种子层覆盖：否则会把管理员已修改的密码重置回种子口令。
+        /// 这类哈希由登录成功后的惰性升级（UserDomainService.ShouldRehash）用真实密码重新哈希。
         /// </summary>
         private static void EnsureSeedUser(AccessHubDbContext context, string name, string email, string plainPassword, string phone, IPasswordHasher hasher)
         {
             var existing = context.Users.FirstOrDefault(u => u.Name == name);
-            var properHash = hasher.HashPassword(plainPassword);
             if (existing == null)
             {
-                context.Users.Add(new User(name, email, properHash, phone));
+                context.Users.Add(new User(name, email, hasher.HashPassword(plainPassword), phone));
             }
-            else if (!IsProperHash(existing.PasswordHash))
+            else if (!IsHashLike(existing.PasswordHash))
             {
-                // 自愈:历史脏数据(明文"123"被当哈希存)→ 用规范 PBKDF2 哈希覆盖
-                existing.UpdatePassword(properHash);
+                // 只在真正需要写入时才计算哈希，避免每次启动都白跑一遍 PBKDF2
+                existing.UpdatePassword(hasher.HashPassword(plainPassword));
             }
             context.SaveChanges();
         }
 
         /// <summary>
-        /// 判断存储的哈希是否为规范格式(salt+hash 的 base64,至少 48 字节)。
+        /// 判断存储值是否为可识别的密码哈希（同时兼容新旧两种格式）：
+        ///   新格式：pbkdf2_sha256$&lt;iterations&gt;$&lt;base64(salt)&gt;$&lt;base64(hash)&gt;
+        ///   旧格式：纯 base64(salt+hash)，至少 48 字节（16 salt + 32 hash）
+        /// 两者都不满足才视为脏数据。
+        /// 不能用 ShouldRehash 代替：它把“旧格式的合法哈希”也判为需要处理，
+        /// 会让种子层用固定口令覆盖管理员已修改的密码。
         /// </summary>
-        private static bool IsProperHash(string stored)
+        private static bool IsHashLike(string stored)
         {
             if (string.IsNullOrEmpty(stored)) return false;
+
+            // 新格式：算法$迭代次数$salt$hash
+            if (stored.Contains('$'))
+            {
+                var parts = stored.Split('$');
+                if (parts.Length != 4 || parts[0] != "pbkdf2_sha256") return false;
+                if (!int.TryParse(parts[1], out var iterations) || iterations <= 0) return false;
+
+                try
+                {
+                    return Convert.FromBase64String(parts[2]).Length > 0
+                        && Convert.FromBase64String(parts[3]).Length > 0;
+                }
+                catch (FormatException)
+                {
+                    return false;
+                }
+            }
+
+            // 旧格式：纯 base64(salt+hash)
             try
             {
-                var data = Convert.FromBase64String(stored);
-                return data.Length >= 48; // 16 字节 salt + 32 字节 hash
+                return Convert.FromBase64String(stored).Length >= SaltAndHashSize;
             }
-            catch
+            catch (FormatException)
             {
                 return false;
             }
         }
+
+        /// <summary>旧格式哈希长度：16 字节 salt + 32 字节 hash。</summary>
+        private const int SaltAndHashSize = 48;
 
         public static void InitializeDatabase(AccessHubDbContext context)
         {

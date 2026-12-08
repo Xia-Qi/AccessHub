@@ -42,7 +42,14 @@ namespace AccessHub.Infrastructure.Repository
         /// <returns>The <see cref="Task"/></returns>
         public Task DeleteAsync(User aggregate)
         {
-            _dbContext.Users.Remove(aggregate);
+            // 软删除统一走领域方法：由聚合校验重复删除并发布 UserDeletedDomainEvent。
+            // 不再调用 _dbContext.Users.Remove —— 那样只能靠 DbContext 拦截器把 Deleted 改成 Modified，
+            // 既绕过聚合不变式，也不会触发领域事件。
+            aggregate.SoftDelete();
+            if (_dbContext.Entry(aggregate).State == EntityState.Detached)
+            {
+                _dbContext.Users.Update(aggregate);
+            }
             return Task.CompletedTask;
         }
 

@@ -1,3 +1,4 @@
+using AccessHub.Domain;
 using FluentValidation;
 using MediatR;
 using System;
@@ -32,7 +33,11 @@ namespace AccessHub.Application.Behaviors
                 .ToList();
 
             if (failures.Count != 0)
-                throw new ValidationException(failures);
+            {
+                // 统一抛业务异常：全局异常处理把 DomainException 映射为 HTTP 200 + {code:1001, error}，
+                // 前端可弹出具体原因。若抛 FluentValidation.ValidationException，会被当成未处理异常返回 500。
+                throw new DomainException(string.Join("；", failures.Select(f => f.ErrorMessage)));
+            }
 
             return await next();
         }

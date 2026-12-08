@@ -13,13 +13,14 @@ namespace AccessHub.Domain.Users.Model
         private static readonly Regex PhonePattern = new (@"^1[3-9]\d{9}$",RegexOptions.Compiled);
         public PhoneNumber(string value)
         {
-            if (string.IsNullOrEmpty(value)){
-                throw new DomainException("Phone number not allowed empty!");
+            if (string.IsNullOrEmpty(value))
+            {
+                throw new DomainException("手机号不能为空");
             }
-            // TODO: testing
-            // if(!PhonePattern.IsMatch(value)){
-            //     throw new DomainException($"Invalid phone number! {value}");
-            // }
+            if (!PhonePattern.IsMatch(value))
+            {
+                throw new DomainException($"手机号格式不正确：{value}");
+            }
             Value = value;
         }
 

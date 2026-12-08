@@ -32,6 +32,7 @@ namespace AccessHub.Application.Commands.Roles
             if (role == null)
                 throw new DomainException($"角色 {request.RoleId} 不存在");
 
+            // 角色是硬删除（Role 未实现 ISoftDelete），与用户的软删除策略不同
             await _roleRepository.DeleteAsync(role);
             await _unitOfWork.CommitTransactionAsync();
         }
