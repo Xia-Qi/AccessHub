@@ -5,7 +5,7 @@ using Microsoft.Extensions.Logging;
 namespace AccessHub.Application
 {
     /// <summary>
-    /// 领域事件服务的具体实现。这里使用MediatR发布事件。
+    /// 閫氳繃 MediatR 鍙戝竷棰嗗煙浜嬩欢
     /// </summary>
     public class DomainEventService : IDomainEventService
     {

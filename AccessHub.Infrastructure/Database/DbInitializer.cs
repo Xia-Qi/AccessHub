@@ -68,7 +68,7 @@ namespace AccessHub.Infrastructure.Database
             var superPerm = permById["*.*"];
             if (!adminRole.RolePermissions.Any(rp => rp.PermissionId.Equals(superPerm.Id)))
             {
-                adminRole.RolePermissions.Add(new RolePermission(adminRole, superPerm));
+                adminRole.AddPermission(superPerm);
                 context.SaveChanges();
             }
 
@@ -77,7 +77,7 @@ namespace AccessHub.Infrastructure.Database
             var adminUser = context.Users.Include(u => u.UserRoles).FirstOrDefault(u => u.Name == "admin");
             if (adminUser != null && !adminUser.UserRoles.Any(ur => ur.RoleId.Equals(adminRole.Id)))
             {
-                adminUser.UserRoles.Add(new UserRole(adminUser, adminRole));
+                adminUser.AddRole(adminRole);
                 context.SaveChanges();
             }
         }

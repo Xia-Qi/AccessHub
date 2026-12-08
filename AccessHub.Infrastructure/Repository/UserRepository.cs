@@ -171,7 +171,7 @@ namespace AccessHub.Infrastructure.Repository
 
         public async Task AssignRolesToUserAsync(UserId userId, IEnumerable<RoleId> roleIds)
         {
-            // 获取用户
+            // 获取用户（需 Include 以加载并清空现有角色关联）
             var user = await _dbContext.Users
                 .Include(u => u.UserRoles)
                 .FirstOrDefaultAsync(u => u.Id == userId);
@@ -186,16 +186,8 @@ namespace AccessHub.Infrastructure.Repository
                 .Where(r => roleIds.Contains(r.Id))
                 .ToListAsync();
 
-            // 清除用户当前的所有角色
-            user.UserRoles.Clear();
-
-            // 添加新的角色分配
-            foreach (var role in roles)
-            {
-                user.UserRoles.Add(new UserRole(user, role));
-            }
-
-            //await _dbContext.SaveChangesAsync();
+            // 关联集合的变更收口在聚合内部，仓储不再直接操作 UserRoles
+            user.ReplaceRoles(roles);
         }
 
         /// <summary>

@@ -21,16 +21,24 @@ namespace AccessHub.Domain.Users.Model
 
         /// <summary>账户当前是否处于锁定状态(LockoutEnd 未过期)。</summary>
         public bool IsLockedOut => LockoutEnd.HasValue && LockoutEnd.Value > DateTime.UtcNow;
-        //����ʹ�á��Զ����м��ʵ��(UserRole)��ʱ��EF Core ����������ֱ���� Many-to-Many�������˻�Ϊ���� One-to-Many + One-to-Many��
-        //��ʱ���ٰ�����Roles�������ģ�ͳ�ͻ��EF ��֪������Ҫ�Զ���Զ໹���ֶ���Զࣩ���滻Ϊ�м��UserRoles.
+        
         //public ICollection<Role> Roles { get; } = [];
-        public ICollection<UserRole> UserRoles { get; } = [];
+        /// <summary>
+        /// 用户-角色关联集合（只读视图）。
+        /// 用 IReadOnlyCollection 而非 ICollection 暴露的原因：User 是聚合根，角色关联属于其内部状态，
+        /// 若对外返回可变集合，应用层/仓储便可直接 Add/Clear 绕过聚合的不变式（重复角色、脏关联等），
+        /// 使聚合封装形同虚设。集合变更必须走 AddRole / ReplaceRoles 等聚合方法进行。
+        /// EF 说明：EF Core 按命名约定发现私有字段 _userRoles 并直接向该 List 填充数据；
+        /// 属性必须返回字段本身（不可 ToList() 复制），否则 EF 填充的实例与外部读到的实例会脱节。
+        /// </summary>
+        private readonly List<UserRole> _userRoles = [];
+        public IReadOnlyCollection<UserRole> UserRoles => _userRoles;
         public bool IsDeleted { get; set; }
 
         private User() { }//EF reach out
 
         /// <summary>
-        /// �����µ�user
+        /// user
         /// </summary>
         /// <param name="username"></param>
         /// <param name="email"></param>
@@ -46,7 +54,7 @@ namespace AccessHub.Domain.Users.Model
             IsDeleted = false;
             PhoneNumber = new PhoneNumber(phoneNumber);
 
-            //AddDomainEvent(new UserCreatedDomainEvent(Id, username));
+            AddDomainEvent(new UserCreatedDomainEvent(Id, username));
         }
 
         public void UpdateEmail(string email)
@@ -83,6 +91,25 @@ namespace AccessHub.Domain.Users.Model
         }
 
         /// <summary>
+        /// 为用户追加一个角色关联（关联集合变更的聚合入口）。
+        /// </summary>
+        public void AddRole(Role role)
+        {
+            _userRoles.Add(new UserRole(this, role));
+        }
+
+        /// <summary>
+        /// 全量替换用户的角色关联（先清空再按传入集合重建）。
+        /// 供"分配角色"场景使用，替代原先在仓储里直接 Clear/Add 的做法。
+        /// </summary>
+        public void ReplaceRoles(IEnumerable<Role> roles)
+        {
+            _userRoles.Clear();
+            foreach (var role in roles)
+                _userRoles.Add(new UserRole(this, role));
+        }
+
+        /// <summary>
         /// 记录一次登录失败:失败计数 +1,达到阈值则设置 LockoutEnd 锁定账户。
         /// 锁定状态下仍可继续计数(防御式),实际登录流程会先校验 IsLockedOut 拒绝。
         /// </summary>
@@ -109,7 +136,7 @@ namespace AccessHub.Domain.Users.Model
                 throw new DomainException("User is already deleted");
             
             IsDeleted = true;
-            //AddDomainEvent(new UserDeletedDomainEvent(Id, Name));
+            AddDomainEvent(new UserDeletedDomainEvent(Id, Name));
         }
     }
 }

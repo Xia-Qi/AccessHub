@@ -1,6 +1,6 @@
 # AccessHub DDD 优化 Todo 清单
 
-最后更新：2026-09-07
+最后更新：2026-12-08
 状态图例：✅ 已完成  ·  ⬜ 待处理  ·  🚧 进行中  ·  ⛔ 阻塞
 优先级：P0 运行时 Bug / 架构缺陷 → P1 设计规范 → P2 清理与一致性
 
@@ -16,6 +16,7 @@
 | 03 | 仓储内部直接 `_dbContext.SaveChangesAsync()` — 双重 SaveChanges 风险（RoleRepository.AssignPermissionsToRoleAsync / UserRepository.AssignRolesToUserAsync） | P0 | 2026-08-31 | 去掉仓储方法内的 SaveChanges，持久化交回 Handler/UoW 统一提交 |
 | 16 | 种子数据问题（明文密码 / 非法 email / 非法 phoneNumber） | P2 | 2026-09-04 | DbInitializer 重写：admin 用户用 DefaultPasswordHasher 哈希、email 规范、phoneNumber 规范；脏数据自愈机制 |
 | 17 | 种子数据角色-权限、用户-角色关联未建立 | P2 | 2026-09-04 | admin 用户 → admin 角色 → *.* 权限（顶级通配，PolicyProvider 短路所有 permission 校验） |
+| 04 | 聚合集合暴露为可变 `public ICollection<>`，外部绕过聚合直接改内部 | P0 | 2026-12-08 | `User.UserRoles`、`Role.RolePermissions` 改为私有 `List` 字段 + `IReadOnlyCollection` 只读视图；新增聚合方法 `AddRole/ReplaceRoles`、`AddPermission/ReplacePermissions`；仓储与 `DbInitializer` 的 6 处 `Add/Clear` 改为调用聚合方法。**关键前提**：`IReadOnlyCollection` 必须配 backend field（`_userRoles`/`_rolePermissions`）且属性返回字段本身，否则 EF 无法填充集合。<br>`Role.UserRoles` 按用户要求保留原样未改。<br>EF 已验证 `has-pending-model-changes` → 无模型变更，无需迁移 |
 
 ---
 
@@ -25,8 +26,9 @@
 
 | # | 项目 | 影响文件 | 问题要点 | 修复建议 | 状态 |
 |---|------|----------|----------|----------|------|
-| 02 | 聚合边界被打破，三聚合根互相深层 Include | `UserRepository.cs` L69-99 / `Role.cs` / `Permission.cs` / `UserRole.cs` / `RolePermission.cs` | `User/Role/Permission` 均为 AggregateRoot，但仓储 `GetByIdAsync` 仍 `Include→ThenInclude→ThenInclude` 穿透三个聚合根 | (a) 明确唯一真正聚合根（建议以 User 为根，Role/Permission 改普通实体或只通过 ID 引用）<br>(b) 去掉跨聚合导航，改只保留 RoleId/PermissionId 引用<br>(c) "取用户角色+权限"拆成多次仓储查询或专门读模型 Query | ⬜ |
-| 04 | 聚合集合暴露为可变 `public ICollection<>`，外部绕过聚合直接改内部 | `User.cs:UserRoles` L18、`Role.cs:RolePermissions/UserRoles` L17/19 | 仍为 `public ICollection<UserRole> UserRoles { get; } = []`，外部可直接 Add/Clear，破坏聚合封装 | 改为 `IReadOnlyCollection`，新增 `AddRole(...)` / `RemoveRole(...)` / `ClearRoles()` 聚合方法，集合变更通过领域方法 | ⬜ |
+| 02 | 聚合边界被打破，三聚合根互相深层 Include | `UserRepository.cs` L69-99 / `Role.cs` / `Permission.cs` / `UserRole.cs` / `RolePermission.cs` | `User/Role/Permission` 均为 AggregateRoot，但仓储 `GetByIdAsync` 仍 `Include→ThenInclude→ThenInclude` 穿透三个聚合根 | **2026-12-08 决策：暂缓，待出现实际性能问题再改。** `Role.UserRoles` 明确保留不动。<br>分析结论备查：<br>(a) `UserRepository` 三处 `ThenInclude(r => r.RolePermissions)`（L71/L85/L99）**无任何消费方**（权限走 `GetPermissionsAsync` 投影查询），纯笛卡尔积浪费，属可安全删除项<br>(b) `Role.UserRoles` / `Permission.RolePermissions` 是死导航，但用户决定保留<br>(c) 若将来要改，优先低风险止血：删无用 ThenInclude + 分页查询加 `AsSplitQuery()`，无需 EF Migration<br>(d) 原方案彻底拆分（去导航、只留 ID）成本高不建议 | ⏸️ 暂缓 |
+| 23 | S17 升级哈希格式后，DbInitializer 自愈逻辑失效，每次启动重写 admin 密码（#16 与 S17 交互回归） | `DbInitializer.cs` L97/L108-120（`IsProperHash`）、`DefaultPasswordHasher.cs` L39-45 | S17 把哈希输出改为 `pbkdf2_sha256$<iter>$<salt>$<hash>`（含 `$`），但 `IsProperHash` 仍用 `Convert.FromBase64String` 判断 → 新格式解码抛 `FormatException` → 被 catch 返回 false → `EnsureSeedUser` 误判为脏数据，每次启动都 `UpdatePassword` 覆盖 admin 哈希。后果：①每次启动无谓写库；②管理员通过 API 改的 admin 密码会被种子重置回 "123" | `IsProperHash` 复用 `hasher.ShouldRehash(...)` 语义（`ShouldRehash==false` 即当前规范格式）；确认 `IPasswordHasher` 接口暴露 `ShouldRehash` | ⬜ |
+| 24 | **`AccessHubDbContext` 只重写了同步 `SaveChanges()`，未重写 `SaveChangesAsync()` → 软删除拦截在异步路径完全失效** | `AccessHubDbContext.cs` L33-44（仅 `public override int SaveChanges()`） | 软删除逻辑（`Deleted` → `Modified` + `IsDeleted = true`）只写在同步重写里；而 `UnitOfWork.SaveChangesAsync` 调用的是 `_context.SaveChangesAsync()`，走基类实现 → **拦截被跳过**。后果：任何 `_dbContext.Users.Remove(user)` 经异步路径都是**物理删除**。当前因 `DeleteUserCommandHandler` 走 `user.SoftDelete()` 领域方法而未暴露，但属于随时会踩的隐患 | 把 `SaveChanges()` 的拦截逻辑抽成私有方法，同时重写 `SaveChanges()` 与 `SaveChangesAsync(CancellationToken)`（注意 `base.SaveChanges(acceptAllChangesOnSuccess)` 参数要一起传递）。与 #10 一并收口 | ⬜ |
 
 ---
 
@@ -34,7 +36,7 @@
 
 | # | 项目 | 影响文件 | 问题要点 | 修复建议 | 状态 |
 |---|------|----------|----------|----------|------|
-| 05 | 领域事件机制"接了线没通电"，AddDomainEvent 仍注释 | `User.cs` L40/L81（构造 & SoftDelete 两处注释）、`UserCreatedDomainEvent.cs`、`UserCreatedDomainEventHandler.cs`、`UnitOfWork.cs:DispatchDomainEvents` | UoW 分发逻辑正确，但实际从未产生任何事件 | 二选一：<br>(a) 激活：打开 AddDomainEvent，完善 Handler（欢迎邮件/审计日志）<br>(b) 删除：删除事件类/Handler/DispatchDomainEvents 降心智负担 | ⬜ |
+| 05 | 领域事件机制"接了线没通电"，AddDomainEvent 仍注释 | `User.cs` L40/L81（构造 & SoftDelete 两处注释）、`UserCreatedDomainEvent.cs`、`UserCreatedDomainEventHandler.cs`、`UnitOfWork.cs:DispatchDomainEvents` | UoW 分发逻辑正确，但实际从未产生任何事件 | **✅ 2026-12-08 按方案 A 激活**：①MediatR 增加扫描 Domain 程序集（原仅扫 Application → Domain 层 Handler 永不注册、Publish 静默无效果）②`UnitOfWork.SaveChangesAsync` 时序改为「收集清空 → SaveChanges → 发布」，避免处理器读到未落库数据 ③打开 `User` 构造与 `SoftDelete` 的 `AddDomainEvent` ④补 `UserDeletedDomainEvent` 类型（原为幽灵引用，取消注释即编译失败）⑤`UserCreated`/`UserDeleted` Handler 实现审计日志。`AccessHub.Domain` 新增引用 `Microsoft.Extensions.Logging.Abstractions 9.0.3` | ✅ |
 | 06 | `CreateUser` 未做唯一性校验（CreateRole/CreatePermission 已做） | `CreateUserCommandHandler.cs` / `IUserRepository.ExistsAsync` | `ExistsAsync` 已定义但创建用户前未调用，存在重名/重邮风险 | 创建前 `await _userRepository.ExistsAsync(request.Username, request.Email)` 校验，冲突抛 DomainException | ⬜ |
 | 07 | Permission.UpdateXxx 没有任何校验，领域不变式缺失 | `Permission.cs:UpdateCode/UpdateName/UpdateDescription` L26/31/36 | Role/User 的 Update 有非空校验，Permission 三方法直接赋值 | 同 Role 风格，对 Code/Name 做 `IsNullOrWhiteSpace` 校验并抛 DomainException，可选加长度上限 | ⬜ |
 | 08 | AuthCommand 直接返回域实体 `User?`，领域模型穿透到表现层 | `AuthCommand.cs` / `AuthCommandHandler.cs` / `AuthController.cs` | Handler `return await _userDomainService.ValidateUserAsync(...)` 返回实体，Controller 直读 user.Id/Name | 新增 `AuthUserDto`（只含 Id/Name/Email 等必要字段），Handler 返回 DTO | ⬜ |
@@ -51,12 +53,13 @@
 |---|------|----------|----------|----------|------|
 | 13 | `IRepository<T>.GetByIdAsync` 返回非空 `Task<TAggregate>`，但实现返回 null | `IRepository.cs` L9 / 所有实现 | 签名 `Task<TAggregate> GetByIdAsync(TId id)` 误导，调用方不 null 检查会 NRE | 改成 `Task<TAggregate?> GetByIdAsync(TId id)`，Handler 调用点保留 null 判断或用 `!` 标注 | ⬜ |
 | 14 | 未使用的仓储方法 | `IUserRepository.GetUserRolesAsync/GetByEmailAsync`、`IRoleRepository.GetRolePermissionsAsync/GetByNameAsync/GetByCodeAsync`、`IPermissionRepository.GetByCodeAsync/GetByNameAsync/GetPermissionsByCodesAsync` | 定义并实现但 Application 层无人调用 | 扫一遍确认真无人用的删除；保留但计划用的 `[Obsolete]` 或 TODO 标记 | ⬜ |
-| 15 | CreateUserCommandHandler 注入 `UserDomainService` 但完全没用 | `CreateUserCommandHandler.cs` L12/L18/L23 | 构造注入了但 Handle 内从未访问 | 删掉 `_userDomainService` 字段与构造参数 | ⬜ |
+| 15 | Handler 注入了未使用的依赖（两处） | `CreateUserCommandHandler.cs`（`UserDomainService`）、`CreateRoleCommand.cs` L19/L28（`IPermissionRepository _permissionRepository`） | 构造注入了但 Handle 内从未访问；CreateRole 的 `PermissionCodes` 关联功能也未实现（L42-45 注释占位） | 删掉对应字段与构造参数；`CreateRoleCommand.PermissionCodes` 要么实现关联逻辑，要么暂时移除该参数 | ⬜ |
 | 18 | CQRS 文件命名/命名空间混乱 | `UpdateUserCommand.cs` / `DeleteUserCommand.cs` | 两文件**无 namespace 声明**，Command+Handler 同文件，与 CreateUser 拆分 + namespace 风格不一致 | 统一：要么都拆分（Command/Handler/Validator 独立文件 + namespace `AccessHub.Application.Commands.Users`），要么都合并，至少命名空间一致 | ⬜ |
 | 19 | 中文注释乱码（编码不一致） | `User.cs` L15-17、`Role.cs`、`DomainEventService.cs` 等 | 文件保存为 GBK/ANSI，VSCode 按 UTF-8 打开显示乱码 | 统一另存为 UTF-8（带或不带 BOM 全项目一致），把乱码内容改为可读懂中文 | ⬜ |
 | 20 | DbInitializer.Seed 是同步方法，用 `context.SaveChanges()` 同步阻塞 | `DbInitializer.cs` L19/L54/L65/L72/L81/L102/L122 | ASP.NET Core 启动流程里同步 SaveChanges 易线程池饥饿；`InitializeDatabase` 也同步 | 改为 `SeedAsync` / `InitializeDatabaseAsync`，Program.cs 里 `await` 调用 | ⬜ |
 | 21 | CreateUserCommandValidator 缺失手机号格式校验（配合 #01） | `CreateUserCommandValidator.cs` | 当前仅 Username/Email/Password 规则，无 PhoneNumber；非法手机号会从领域层抛 DomainException 而非应用层友好 validation error | 加 `RuleFor(v => v.PhoneNumber).NotEmpty().Matches(@"^1[3-9]\d{9}$")`，与领域层正则一致 | ⬜ |
 | 22 | Source 目录下的源码 / 测试项目未纳入审查 | `/workspace/accesshub/AccessHub/Source`、`TokenTest`、`ClientSample` | 本清单只覆盖 AccessHub.sln 主工程 | 主项目上述完成后，单独跑一遍附带项目 | ⬜ |
+| 25 | 集成事件 CAP / Outbox 接入 | `AccessHub.Application/IntegrationEvents/`（示例已建）、`UnitOfWork.cs`、`AccessHubInfraServiceCollectionExtensions.cs` | **⏸️ 2026-12-08 决策：暂缓，等出现下游服务再接入。** 已完成集成事件示例并编译通过：`IIntegrationEvent` / `UserDeletedIntegrationEvent`（扁平契约，`TopicName=accesshub.user.deleted`）/ `IIntegrationEventPublisher` / `LoggingIntegrationEventPublisher`（仅日志，投递不可靠）/ `PublishUserDeletedIntegrationEventHandler`（领域事件→集成事件转换，位于 Application 层）。**架构无阻碍**：`UnitOfWork` 在事务内「先 SaveChanges 后发布事件」，正是 CAP outbox 写入的正确位置；应用层只依赖抽象，实现可下沉 Infrastructure。暂缓原因：当前无下游消费者，引入 RabbitMQ + 2 张 `cap.*` 表 + 轮询/重试是净负担 | 接入时 5 步（**业务代码零改动**）：<br>1) 加包 `DotNetCore.CAP` + `.MySql` + `.RabbitMQ`（可选 `.Dashboard`）<br>2) 新增 scoped `ITransactionAccessor`，由 `UnitOfWork` 在 Begin/Dispose 写入/清空<br>3) `CapIntegrationEventPublisher : IIntegrationEventPublisher` 放 Infrastructure，从 accessor 取事务传给 `ICapPublisher.PublishAsync`<br>4) 注册**必须**用 `x.UseEntityFramework<AccessHubDbContext>()`；**不要**用 `UseMySql(connStr)`，否则 CAP 自建连接 → 事务传不进去 → 退化为 dual-write 不一致<br>5) 换 DI 注册一行（`AccessHubAppServiceCollectionExtensions` L35）<br>**触发条件**：出现第二个可部署服务，或需通知外部系统（如用户禁用后踢掉下游会话） | ⏸️ 暂缓 |
 
 ---
 
@@ -105,9 +108,9 @@
 
 > 一次做一批，每批能独立编译通过，降低风险。
 
-- **批次 1（DDD 必改 P0）**：#06（创建用户唯一性）+ #07（Permission 校验）+ #15（删无用注入）+ #21（Validator 手机号）
+- **批次 1（DDD 必改 P0）**：#23（DbInitializer 哈希自愈冲突，安全隐患优先）+ #06（创建用户唯一性）+ #07（Permission 校验）+ #15（删无用注入）+ #21（Validator 手机号）
 - **批次 2（DDD 设计回归 P1）**：#04（聚合集合封装）+ #05（领域事件去留决策）+ #09（Version 并发令牌去留）+ #10（软删除统一策略）
-- **批次 3（DDD 大重构 P0）**：#02（聚合边界）— 需先决定 User/Role/Permission 三者关系再动手
+- **批次 3（DDD 大重构 P0）**：#02（聚合边界）— ⏸️ **已暂缓（2026-12-08 决策）**，待出现实际性能问题再评估；如需紧急止血，优先只删 `UserRepository` 三处无消费方的 `ThenInclude(r => r.RolePermissions)` + 分页查询加 `AsSplitQuery()`，无需 EF Migration
 - **批次 4（DDD 一致性 P1）**：#08（Auth 改 DTO）+ #11（事务样板统一）+ #12（异常类型统一）+ #18（命名空间/文件风格）
 - **批次 5（DDD 清理与编码 P2）**：#13 + #14 + #19 + #20
 - **批次 6（安全基线 部署前必做）**：S19（生产证书）（S17 密码迭代 + S18 账户锁定 已完成）

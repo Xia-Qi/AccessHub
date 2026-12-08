@@ -120,16 +120,8 @@ namespace AccessHub.Infrastructure.Repository
                 .Where(p => permissionIds.Contains(p.Id))
                 .ToListAsync();
 
-            // 清除角色当前的所有权限
-            role.RolePermissions.Clear();
-
-            // 添加新的权限分配
-            foreach (var permission in permissions)
-            {
-                role.RolePermissions.Add(new RolePermission(role, permission));
-            }
-
-            //await _dbContext.SaveChangesAsync();
+            // 关联集合的变更收口在聚合内部，仓储不再直接操作 RolePermissions
+            role.ReplacePermissions(permissions);
         }
     }
 }
